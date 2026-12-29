@@ -70,7 +70,7 @@ jobs:
           set -o pipefail
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
-      - name: Log tail if: always
+      - name: "Log tail if always"
         if: always()
         run: |
           tail -150 /tmp/gradle.log 2>/dev/null || true
