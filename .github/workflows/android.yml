@@ -1,0 +1,102 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Verify source
+        run: |
+          set -euo pipefail
+          test -f gradlew || { echo "FATAL: gradlew missing"; exit 1; }
+          test -f gradle/wrapper/gradle-wrapper.jar || { echo "FATAL: wrapper jar missing"; exit 1; }
+          echo "SOURCE_OK"
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Locate Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "SDK=$SDK"
+      - name: Accept licenses
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /tmp/lic.log 2>&1 || true
+      - name: Install platform + build-tools
+        run: |
+          set -euo pipefail
+          SM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          for pkg in "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"; do
+            "$SM" "$pkg" >> /tmp/sdk.log 2>&1 && echo "OK $pkg" || echo "WARN $pkg"
+          done
+          tail -8 /tmp/sdk.log || true
+      - name: Tune gradle for CI
+        run: |
+          set -euo pipefail
+          sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8|' gradle.properties
+          sed -i 's|^org.gradle.parallel=.*|org.gradle.parallel=true|' gradle.properties
+          sed -i 's|^org.gradle.workers.max=.*|org.gradle.workers.max=4|' gradle.properties
+          sed -i '/^android.aapt2FromMavenOverride=/d' gradle.properties
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+      - name: Generate CI signing key
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/agentpad-ci.jks"
+          rm -f "$KS"
+          keytool -genkeypair -v -keystore "$KS" -storetype PKCS12 \
+            -alias a -keyalg RSA -keysize 3072 -validity 10950 \
+            -storepass agentpadci2026 -keypass agentpadci2026 \
+            -dname "CN=AgentPad, OU=CI, O=CK-Studio, L=NA, ST=NA, C=CN" > /tmp/keytool.log 2>&1
+          echo "SIGNING_STORE_FILE=$KS" >> "$GITHUB_ENV"
+          echo "SIGNING_STORE_PASSWORD=agentpadci2026" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_ALIAS=a" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY_PASSWORD=agentpadci2026" >> "$GITHUB_ENV"
+      - name: Build release APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+      - name: Log tail if: always
+        if: always()
+        run: |
+          tail -150 /tmp/gradle.log 2>/dev/null || true
+          find app/build/outputs -type f -name "*.apk" -exec ls -lh {} ; 2>/dev/null || true
+      - name: Verify APK signature
+        if: always()
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+          APK=$(find app/build/outputs/apk -type f -name "*.apk" 2>/dev/null | head -1 || true)
+          if [ -n "$APK" ]; then
+            echo "APK=$APK"
+            [ -x "$BT/apksigner" ] && "$BT/apksigner" verify --verbose "$APK" || true
+          else
+            echo "no apk produced"
+          fi
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-apk
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            /tmp/gradle.log
+            app/build/reports/**
+          if-no-files-found: ignore
+          retention-days: 7
