@@ -16,7 +16,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/src"
-          curl -fsSL https://codeload.github.com/CK-Studio-Nb/ck-studio-v20-1228-cloud/tar.gz/refs/heads/main | tar -xz --strip-components=1 -C "$RUNNER_TEMP/src"
+          curl -fsSL -H "Authorization: Bearer ${{ secrets.SOURCE_TOKEN }}" https://api.github.com/repos/CK-Studio-Nb/ck-studio-v20-1228-cloud/tarball/main | tar -xz --strip-components=1 -C "$RUNNER_TEMP/src"
           rsync -a --exclude='.github' --exclude='.git' "$RUNNER_TEMP/src/" "$GITHUB_WORKSPACE/"
           test -f gradlew
           test -f gradle/wrapper/gradle-wrapper.jar
